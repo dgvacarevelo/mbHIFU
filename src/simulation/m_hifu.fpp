@@ -613,7 +613,7 @@ contains
                             do i = 1, num_dims
                                 n_sgn = f_is_on_cv_border(j, k, l, i)
                                 if (n_sgn /= 0) then
-                                    call s_compute_cv_acoustic_power(q_prim_vf, j, k, l, i, n_sgn, pres_h, vel_h, acPw)
+                                    call s_compute_cv_acoustic_power(q_cons_vf, q_prim_vf, j, k, l, i, n_sgn, pres_h, vel_h, acPw)
 
                                     s = 2*i
                                     if (n_sgn == -1) s = s - 1
@@ -718,9 +718,10 @@ contains
 
     end subroutine s_write_power_balance
 
-    subroutine s_compute_cv_acoustic_power(q_prim_vf, j, k, l, idx_dir, n_sgn, pres, vel, acPw)
+    subroutine s_compute_cv_acoustic_power(q_cons_vf, q_prim_vf, j, k, l, idx_dir, n_sgn, pres, vel, acPw)
 
         $:GPU_ROUTINE(parallelism='[seq]')
+        type(scalar_field), dimension(sys_size), intent(in) :: q_cons_vf
         type(scalar_field), dimension(sys_size), intent(in) :: q_prim_vf
         integer, intent(in)                                 :: j, k, l, idx_dir, n_sgn
         real(wp), intent(inout)                             :: pres
@@ -728,7 +729,7 @@ contains
         real(wp), dimension(num_dims)                       :: n_vct
         real(wp), intent(out)                               :: acPw
         integer                                             :: i, aux_j, aux_k, aux_l
-        real(wp)                                            :: Aface
+        real(wp)                                            :: Aface, rhoE
 
         if (idx_dir == 1) then
             aux_j = j - n_sgn; aux_k = k; aux_l = l
@@ -750,15 +751,25 @@ contains
             end if
         end if
 
+        ! $:GPU_LOOP(parallelism='[seq]')
+        ! do i = 1, num_dims
+        !     vel(i) = (vel(i) + q_prim_vf(i + eqn_idx%cont%end)%sf(aux_j, aux_k, aux_l))*0.5_wp
+        ! end do
+
+        ! pres = (pres + q_prim_vf(eqn_idx%E)%sf(aux_j, aux_k, aux_l))*0.5_wp pres = pres - hifu_params%atmPres
+
+        ! acPw = pres*dot_product(vel, n_vct) acPW = acPw*Aface
+
+        rhoE = q_cons_vf(eqn_idx%E)%sf(j, k, l)
         $:GPU_LOOP(parallelism='[seq]')
         do i = 1, num_dims
             vel(i) = (vel(i) + q_prim_vf(i + eqn_idx%cont%end)%sf(aux_j, aux_k, aux_l))*0.5_wp
         end do
 
         pres = (pres + q_prim_vf(eqn_idx%E)%sf(aux_j, aux_k, aux_l))*0.5_wp
-        pres = pres - hifu_params%atmPres
+        rhoE = (rhoE + q_cons_vf(eqn_idx%E)%sf(aux_j, aux_k, aux_l))*0.5_wp
 
-        acPw = pres*dot_product(vel, n_vct)
+        acPw = (rhoE + pres)*dot_product(vel, n_vct)
         acPW = acPw*Aface
 
     end subroutine s_compute_cv_acoustic_power
