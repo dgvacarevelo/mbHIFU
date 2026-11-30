@@ -554,7 +554,7 @@ module m_derived_types
         real(wp) :: K                 !< Dimensionless thermal conductivity (refer to notes)
         real(wp) :: alpha             !< Dimensionless thermal diffusivity (refer to notes)
         integer  :: stepStopSource    !< Time step to stop the source heat
-        real(wp) :: atmPres
+        real(wp) :: atmPres, rho_ref, c_ref
         real(wp) :: absCoef           !< needed to find q_us from Prms (probably no needed)
         logical  :: automatic_stages  !< Automatic changes from stg1 -> stg2 -> stg3.
         !                           Need to start from fresh always (*)

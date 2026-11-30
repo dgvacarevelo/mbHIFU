@@ -264,29 +264,29 @@ contains
 
         type(scalar_field), dimension(sys_size), intent(in) :: q_cons_vf
         type(scalar_field), dimension(sys_size), intent(in) :: q_prim_vf
-        integer, intent(in)                                 :: t_step
-        real(wp), intent(in)                                :: hdid
-        real(wp)                                            :: rho_h, pres_h, gamma_h, pi_inf_h, T_h, c_c_h
-        real(wp), dimension(num_dims)                       :: vel_h
-        real(wp)                                            :: qv_h, cson_h
-        real(wp), dimension(2)                              :: Re_h
-        real(wp), dimension(eqn_idx%cont%end)               :: myalpha_rho, myalpha
-        real(wp)                                            :: rhoYks_h(1:num_species)
-        logical                                             :: axialCondition, radialCondition, condition
-        real(wp)                                            :: shearVisc, bulkVisc, absCoef
-        real(wp)                                            :: varA, varB
-        real(wp)                                            :: duxdx, duxdr, durdx, durdr, ep11, ep22, ep33, ep12, ep13, ep23
-        real(wp), dimension(3)                              :: duxdn, duydn, duzdn
-        real(wp)                                            :: intensity_ac, sum_qac, tmp, intensity_ac_prms, sum_qac_prms
-        integer                                             :: i, j, k, l, s, mtd_idx
-        integer                                             :: abortFlag, abortFlag_max
-        real(wp), dimension(1:4)                            :: mom_qac
-        real(wp)                                            :: dist_radial, vol_cell, xb_Rc
-        integer                                             :: n_sgn
-        real(wp)                                            :: acPw, acPw_qac, acPw_cmprssv, acPw_kntc, acPw_stored, rhoE_ref
-        real(wp), dimension(1:6)                            :: acPw_in_dt, acPw_out_dt
-        logical                                             :: flg_cell_in_cv
-        character(len=512)                                  :: line
+        integer, intent(in) :: t_step
+        real(wp), intent(in) :: hdid
+        real(wp) :: rho_h, pres_h, gamma_h, pi_inf_h, T_h, c_c_h
+        real(wp), dimension(num_dims) :: vel_h
+        real(wp) :: qv_h, cson_h
+        real(wp), dimension(2) :: Re_h
+        real(wp), dimension(eqn_idx%cont%end) :: myalpha_rho, myalpha
+        real(wp) :: rhoYks_h(1:num_species)
+        logical :: axialCondition, radialCondition, condition
+        real(wp) :: shearVisc, bulkVisc, absCoef
+        real(wp) :: varA, varB
+        real(wp) :: duxdx, duxdr, durdx, durdr, ep11, ep22, ep33, ep12, ep13, ep23
+        real(wp), dimension(3) :: duxdn, duydn, duzdn
+        real(wp) :: intensity_ac, sum_qac, tmp, intensity_ac_prms, sum_qac_prms
+        integer :: i, j, k, l, s, mtd_idx
+        integer :: abortFlag, abortFlag_max
+        real(wp), dimension(1:4) :: mom_qac
+        real(wp) :: dist_radial, vol_cell, xb_Rc
+        integer :: n_sgn
+        real(wp) :: acPw, acPw_qac, acPw_cmprssv, acPw_kntc, acPw_stored, ke_local, gamma_ref
+        real(wp), dimension(1:6) :: acPw_in_dt, acPw_out_dt
+        logical :: flg_cell_in_cv
+        character(len=512) :: line
 
         if (hifu_params%moments) mom_qac(1:4) = 0._wp
 
@@ -295,8 +295,7 @@ contains
         if (hifu_params%power_balance) then
             acPw_in_dt(1:6) = 0._wp; acPw_out_dt(1:6) = 0._wp; acPw_qac = 0._wp
             acPw_cmprssv = 0._wp; acPw_kntc = 0._wp; acPw_stored = 0._wp
-            rhoE_ref = fluid_pp(num_fluids)%gamma*hifu_params%atmPres + fluid_pp(num_fluids)%pi_inf
-            if (proc_rank == 0) print*, 'rhoE_ref is ', rhoE_ref, fluid_pp(num_fluids)%gamma, fluid_pp(num_fluids)%pi_inf
+            gamma_ref = fluid_pp(num_fluids)%gamma
         end if
 
         if (bubbles_lagrange .and. .not. adap_dt) call s_compute_bubble_heat_sources_HIFU(hdid)
@@ -606,18 +605,20 @@ contains
                             if (flg_cell_in_cv) then
                                 ! print*, 'Cell in CV for power balance:', proc_rank, j, k, l
                                 acPw_qac = acPw_qac + intensity_ac*vol_cell
+                                ke_local = 0.5_wp*rho_h*dot_product(vel_h, vel_h)
                                 acPw_cmprssv = acPw_cmprssv + ((pres_h - hifu_params%atmPres)**2._wp/(2._wp*rho_h*cson_h**2._wp)) &
                                                                & *vol_cell
-                                acPw_kntc = acPw_kntc + (0.5_wp*rho_h*dot_product(vel_h, vel_h))*vol_cell
-                                acPw_stored = acPw_stored + (q_cons_vf(eqn_idx%E)%sf(j, k, l) - rhoE_ref)*vol_cell
+                                acPw_kntc = acPw_kntc + ke_local*vol_cell
+                                acPw_stored = acPw_stored + (gamma_ref*((pres_h - hifu_params%atmPres) - (rho_h &
+                                                             & - hifu_params%rho_ref)*hifu_params%c_ref**2._wp) + ke_local)*vol_cell
                             end if
 
                             $:GPU_LOOP(parallelism='[seq]')
                             do i = 1, num_dims
                                 n_sgn = f_is_on_cv_border(j, k, l, i)
                                 if (n_sgn /= 0) then
-                                    call s_compute_cv_acoustic_power(q_cons_vf, q_prim_vf, j, k, l, i, n_sgn, pres_h, vel_h, &
-                                                                     & rhoE_ref, acPw)
+                                    call s_compute_cv_acoustic_power(q_prim_vf, j, k, l, i, n_sgn, pres_h, vel_h, rho_h, &
+                                                                     & gamma_ref, acPw)
 
                                     s = 2*i
                                     if (n_sgn == -1) s = s - 1
@@ -725,19 +726,17 @@ contains
 
     end subroutine s_write_power_balance
 
-    subroutine s_compute_cv_acoustic_power(q_cons_vf, q_prim_vf, j, k, l, idx_dir, n_sgn, pres, vel, rhoE_ref, acPw)
+    subroutine s_compute_cv_acoustic_power(q_prim_vf, j, k, l, idx_dir, n_sgn, pres, vel, rho, gamma_ref, acPw)
 
         $:GPU_ROUTINE(parallelism='[seq]')
-        type(scalar_field), dimension(sys_size), intent(in) :: q_cons_vf
         type(scalar_field), dimension(sys_size), intent(in) :: q_prim_vf
         integer, intent(in)                                 :: j, k, l, idx_dir, n_sgn
-        real(wp), intent(inout)                             :: pres
-        real(wp), intent(in)                                :: rhoE_ref
+        real(wp), intent(inout)                             :: pres, rho, gamma_ref
         real(wp), dimension(num_dims), intent(inout)        :: vel
         real(wp), dimension(num_dims)                       :: n_vct
         real(wp), intent(out)                               :: acPw
         integer                                             :: i, aux_j, aux_k, aux_l
-        real(wp)                                            :: Aface, rhoE
+        real(wp)                                            :: Aface, rho_aux, distEnrg
 
         if (idx_dir == 1) then
             aux_j = j - n_sgn; aux_k = k; aux_l = l
@@ -759,26 +758,24 @@ contains
             end if
         end if
 
-        ! $:GPU_LOOP(parallelism='[seq]')
-        ! do i = 1, num_dims
-        !     vel(i) = (vel(i) + q_prim_vf(i + eqn_idx%cont%end)%sf(aux_j, aux_k, aux_l))*0.5_wp
-        ! end do
-
-        ! pres = (pres + q_prim_vf(eqn_idx%E)%sf(aux_j, aux_k, aux_l))*0.5_wp pres = pres - hifu_params%atmPres
-
-        ! acPw = pres*dot_product(vel, n_vct) acPW = acPw*Aface
-
-        rhoE = q_cons_vf(eqn_idx%E)%sf(j, k, l)
         $:GPU_LOOP(parallelism='[seq]')
         do i = 1, num_dims
             vel(i) = (vel(i) + q_prim_vf(i + eqn_idx%cont%end)%sf(aux_j, aux_k, aux_l))*0.5_wp
         end do
 
+        rho_aux = 0._wp
+        $:GPU_LOOP(parallelism='[seq]')
+        do i = 1, num_fluids
+            rho_aux = rho_aux + q_prim_vf(i)%sf(aux_j, aux_k, aux_l)
+        end do
+
         pres = (pres + q_prim_vf(eqn_idx%E)%sf(aux_j, aux_k, aux_l))*0.5_wp
-        rhoE = (rhoE + q_cons_vf(eqn_idx%E)%sf(aux_j, aux_k, aux_l))*0.5_wp
+        rho = (rho + rho_aux)*0.5_wp
 
-        acPw = (rhoE - rhoE_ref + pres - hifu_params%atmPres)*dot_product(vel, n_vct)
+        distEnrg = gamma_ref*((pres - hifu_params%atmPres) - (rho - hifu_params%rho_ref)*hifu_params%c_ref**2._wp)
+        distEnrg = distEnrg + 0.5_wp*rho*dot_product(vel, vel)
 
+        acPw = (distEnrg + (pres - hifu_params%atmPres))*dot_product(vel, n_vct)
         acPW = acPw*Aface
 
     end subroutine s_compute_cv_acoustic_power

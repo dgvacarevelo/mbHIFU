@@ -1104,6 +1104,8 @@ def _load():
         "K",
         "alpha",
         "atmPres",
+        "rho_ref",
+        "c_ref",
         "absCoef",
         "t_stop_stg1",
         "t_stop_stg2",

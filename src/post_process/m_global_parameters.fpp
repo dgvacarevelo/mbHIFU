@@ -324,6 +324,8 @@ contains
         hifu_params%alpha = dflt_real
         hifu_params%stepStopSource = dflt_int
         hifu_params%atmPres = dflt_real
+        hifu_params%rho_ref = dflt_real
+        hifu_params%c_ref = dflt_real
         hifu_params%absCoef = dflt_real
         hifu_params%automatic_stages = .false.
         hifu_params%stg1 = .false.
