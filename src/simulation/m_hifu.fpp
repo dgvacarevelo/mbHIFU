@@ -283,7 +283,7 @@ contains
         real(wp), dimension(1:4)                            :: mom_qac
         real(wp)                                            :: dist_radial, vol_cell, xb_Rc
         integer                                             :: n_sgn
-        real(wp)                                            :: acPw, acPw_qac, acPw_cmprssv, acPw_kntc
+        real(wp)                                            :: acPw, acPw_qac, acPw_cmprssv, acPw_kntc, acPw_stored, rhoE_ref
         real(wp), dimension(1:6)                            :: acPw_in_dt, acPw_out_dt
         logical                                             :: flg_cell_in_cv
         character(len=512)                                  :: line
@@ -294,7 +294,9 @@ contains
 
         if (hifu_params%power_balance) then
             acPw_in_dt(1:6) = 0._wp; acPw_out_dt(1:6) = 0._wp; acPw_qac = 0._wp
-            acPw_cmprssv = 0._wp; acPw_kntc = 0._wp
+            acPw_cmprssv = 0._wp; acPw_kntc = 0._wp; acPw_stored = 0._wp
+            rhoE_ref = fluid_pp(num_fluids)%gamma*hifu_params%atmPres + fluid_pp(num_fluids)%pi_inf
+            if (proc_rank == 0) print*, 'rhoE_ref is ', rhoE_ref, fluid_pp(num_fluids)%gamma, fluid_pp(num_fluids)%pi_inf
         end if
 
         if (bubbles_lagrange .and. .not. adap_dt) call s_compute_bubble_heat_sources_HIFU(hdid)
@@ -456,10 +458,10 @@ contains
 #endif
 
             $:GPU_PARALLEL_LOOP(collapse=3, reduction='[[abortFlag_max], [sum_qac, sum_qac_prms, acPw_qac, acPw_cmprssv, &
-                                & acPw_kntc], [mom_qac(1:4), acPw_in_dt(1:6), acPw_out_dt(1:6)]]', reductionOp='[MAX, +, +]', &
-                                & private='[i, j, k, l, myalpha_rho, myalpha, vel_h, Re_h, rhoYks_h, duxdn, duydn, duzdn, xb_Rc, &
-                                & vol_cell]', copy='[abortFlag_max, sum_qac, sum_qac_prms, acPw_qac, acPw_cmprssv, acPw_kntc, &
-                                & mom_qac(1:4), acPw_in_dt(1:6), acPw_out_dt(1:6)]')
+                                & acPw_kntc, acPw_stored], [mom_qac(1:4), acPw_in_dt(1:6), acPw_out_dt(1:6)]]', &
+                                & reductionOp='[MAX, +, +]', private='[i, j, k, l, myalpha_rho, myalpha, vel_h, Re_h, rhoYks_h, &
+                                & duxdn, duydn, duzdn, xb_Rc, vol_cell]', copy='[abortFlag_max, sum_qac, sum_qac_prms, acPw_qac, &
+                                & acPw_cmprssv, acPw_kntc, acPw_stored, rhoE_ref, mom_qac(1:4), acPw_in_dt(1:6), acPw_out_dt(1:6)]')
             do l = 0, p
                 do k = 0, n
                     do j = 0, m
@@ -607,13 +609,15 @@ contains
                                 acPw_cmprssv = acPw_cmprssv + ((pres_h - hifu_params%atmPres)**2._wp/(2._wp*rho_h*cson_h**2._wp)) &
                                                                & *vol_cell
                                 acPw_kntc = acPw_kntc + (0.5_wp*rho_h*dot_product(vel_h, vel_h))*vol_cell
+                                acPw_stored = acPw_stored + (q_cons_vf(eqn_idx%E)%sf(j, k, l) - rhoE_ref)*vol_cell
                             end if
 
                             $:GPU_LOOP(parallelism='[seq]')
                             do i = 1, num_dims
                                 n_sgn = f_is_on_cv_border(j, k, l, i)
                                 if (n_sgn /= 0) then
-                                    call s_compute_cv_acoustic_power(q_cons_vf, q_prim_vf, j, k, l, i, n_sgn, pres_h, vel_h, acPw)
+                                    call s_compute_cv_acoustic_power(q_cons_vf, q_prim_vf, j, k, l, i, n_sgn, pres_h, vel_h, &
+                                                                     & rhoE_ref, acPw)
 
                                     s = 2*i
                                     if (n_sgn == -1) s = s - 1
@@ -633,7 +637,7 @@ contains
             if (abortFlag_max > 0) stop "NaNs in Acoustic intensity"
 
             if (hifu_params%power_balance) call s_write_power_balance(acPw_in_dt, acPw_out_dt, acPw_qac, acPw_cmprssv, acPw_kntc, &
-                & hdid)
+                & acPw_stored, hdid)
 
             if (num_procs > 1) then
                 tmp = sum_qac
@@ -672,10 +676,10 @@ contains
 
     end function f_cell_in_cv
 
-    subroutine s_write_power_balance(acPw_in_dt, acPw_out_dt, acPw_qac, acPw_cmprssv, acPw_kntc, hdid)
+    subroutine s_write_power_balance(acPw_in_dt, acPw_out_dt, acPw_qac, acPw_cmprssv, acPw_kntc, acPw_stored, hdid)
 
         real(wp), dimension(6), intent(inout) :: acPw_in_dt, acPw_out_dt
-        real(wp), intent(inout)               :: acPw_qac, acPw_cmprssv, acPw_kntc
+        real(wp), intent(inout)               :: acPw_qac, acPw_cmprssv, acPw_kntc, acPw_stored
         real(wp), intent(in)                  :: hdid
         real(wp)                              :: var_glb
         integer                               :: i
@@ -698,6 +702,9 @@ contains
 
             call s_mpi_allreduce_sum(acPw_kntc, var_glb)
             acPw_kntc = var_glb
+
+            call s_mpi_allreduce_sum(acPw_stored, var_glb)
+            acPw_stored = var_glb
         end if
 
         if (proc_rank == 0) then
@@ -711,20 +718,21 @@ contains
                    & + hdid, hdid, acPw_out_dt(1), acPw_out_dt(2), acPw_out_dt(3), acPw_out_dt(4), acPw_out_dt(5), acPw_out_dt(6)
             write (88, '(A)') trim(line)
 
-            write (line, '(ES24.16,",",ES24.16,",",ES24.16,",",ES24.16,",",ES24.16)') mytime + hdid, hdid, acPw_qac, &
-                   & acPw_cmprssv, acPw_kntc
+            write (line, '(ES24.16,",",ES24.16,",",ES24.16,",",ES24.16,",",ES24.16,",",ES24.16)') mytime + hdid, hdid, acPw_qac, &
+                   & acPw_cmprssv, acPw_kntc, acPw_stored
             write (87, '(A)') trim(line)
         end if
 
     end subroutine s_write_power_balance
 
-    subroutine s_compute_cv_acoustic_power(q_cons_vf, q_prim_vf, j, k, l, idx_dir, n_sgn, pres, vel, acPw)
+    subroutine s_compute_cv_acoustic_power(q_cons_vf, q_prim_vf, j, k, l, idx_dir, n_sgn, pres, vel, rhoE_ref, acPw)
 
         $:GPU_ROUTINE(parallelism='[seq]')
         type(scalar_field), dimension(sys_size), intent(in) :: q_cons_vf
         type(scalar_field), dimension(sys_size), intent(in) :: q_prim_vf
         integer, intent(in)                                 :: j, k, l, idx_dir, n_sgn
         real(wp), intent(inout)                             :: pres
+        real(wp), intent(in)                                :: rhoE_ref
         real(wp), dimension(num_dims), intent(inout)        :: vel
         real(wp), dimension(num_dims)                       :: n_vct
         real(wp), intent(out)                               :: acPw
@@ -769,7 +777,8 @@ contains
         pres = (pres + q_prim_vf(eqn_idx%E)%sf(aux_j, aux_k, aux_l))*0.5_wp
         rhoE = (rhoE + q_cons_vf(eqn_idx%E)%sf(aux_j, aux_k, aux_l))*0.5_wp
 
-        acPw = (rhoE + pres)*dot_product(vel, n_vct)
+        acPw = (rhoE - rhoE_ref + pres - hifu_params%atmPres)*dot_product(vel, n_vct)
+
         acPW = acPw*Aface
 
     end subroutine s_compute_cv_acoustic_power
