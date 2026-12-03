@@ -610,7 +610,8 @@ contains
                                                                & *vol_cell
                                 acPw_kntc = acPw_kntc + ke_local*vol_cell
                                 acPw_stored = acPw_stored + (gamma_ref*((pres_h - hifu_params%atmPres) - (rho_h &
-                                                             & - hifu_params%rho_ref)*hifu_params%c_ref**2._wp) + ke_local)*vol_cell
+                                                             & - acoustic_bc_params%rho)*acoustic_bc_params%cson**2._wp) &
+                                                             & + ke_local)*vol_cell
                             end if
 
                             $:GPU_LOOP(parallelism='[seq]')
@@ -772,7 +773,7 @@ contains
         pres = (pres + q_prim_vf(eqn_idx%E)%sf(aux_j, aux_k, aux_l))*0.5_wp
         rho = (rho + rho_aux)*0.5_wp
 
-        distEnrg = gamma_ref*((pres - hifu_params%atmPres) - (rho - hifu_params%rho_ref)*hifu_params%c_ref**2._wp)
+        distEnrg = gamma_ref*((pres - hifu_params%atmPres) - (rho - acoustic_bc_params%rho)*acoustic_bc_params%cson**2._wp)
         distEnrg = distEnrg + 0.5_wp*rho*dot_product(vel, vel)
 
         acPw = (distEnrg + (pres - hifu_params%atmPres))*dot_product(vel, n_vct)
@@ -1356,7 +1357,7 @@ contains
                 write (file_path, '(A,I0,A)') '/D/power_balance_qac.dat'
                 file_path = trim(case_dir) // trim(file_path)
                 open (87, FILE=trim(file_path), form='formatted', POSITION='append', STATUS='replace')
-                write (87, '(A)') 'mytime,hdid,qac,acPw_cmprssv,acPw_kntc'
+                write (87, '(A)') 'mytime,hdid,qac,acPw_cmprssv,acPw_kntc,acPw_stored'
 
                 write (file_path, '(A,I0,A)') '/D/power_balance_qbub.dat'
                 file_path = trim(case_dir) // trim(file_path)
